@@ -5,8 +5,9 @@ DB_NAME = "bot_data.sqlite3"
 
 
 def connect():
-    conn = sqlite3.connect(DB_NAME)
+    conn = sqlite3.connect(DB_NAME, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 
@@ -26,12 +27,12 @@ def init_db():
         conn.execute("""
         CREATE TABLE IF NOT EXISTS bets (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            period TEXT,
-            bet_type TEXT,
-            bet_value TEXT,
-            amount INTEGER,
-            odds REAL,
+            user_id INTEGER NOT NULL,
+            period TEXT NOT NULL,
+            bet_type TEXT NOT NULL,
+            bet_value TEXT NOT NULL,
+            amount INTEGER NOT NULL,
+            odds REAL NOT NULL,
             status TEXT DEFAULT 'pending',
             payout INTEGER DEFAULT 0,
             created_at TEXT
@@ -46,6 +47,16 @@ def init_db():
             n3 INTEGER,
             total INTEGER,
             draw_time TEXT
+        )
+        """)
+
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS point_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            amount INTEGER NOT NULL,
+            reason TEXT DEFAULT '',
+            created_at TEXT
         )
         """)
 
@@ -64,6 +75,16 @@ def register_user(user_id, username, full_name):
             datetime.now().isoformat()
         ))
 
+        conn.execute("""
+        UPDATE users
+        SET username=?, full_name=?
+        WHERE user_id=?
+        """, (
+            username or "",
+            full_name or "",
+            user_id
+        ))
+
 
 def get_user(user_id):
 
@@ -76,7 +97,12 @@ def get_user(user_id):
 
 def change_points(user_id, amount):
 
+    if not isinstance(amount, int) or amount == 0:
+        return False
+
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+
         user = conn.execute(
             "SELECT points FROM users WHERE user_id=?",
             (user_id,)
@@ -94,6 +120,17 @@ def change_points(user_id, amount):
             "UPDATE users SET points=? WHERE user_id=?",
             (new_points, user_id)
         )
+
+        conn.execute("""
+        INSERT INTO point_logs
+        (user_id, amount, reason, created_at)
+        VALUES (?, ?, ?, ?)
+        """, (
+            user_id,
+            amount,
+            "管理员积分调整",
+            datetime.now().isoformat()
+        ))
 
         return new_points
 
@@ -120,11 +157,16 @@ def save_draw(period, n1, n2, n3, draw_time=""):
 
     with connect() as conn:
         conn.execute("""
-        INSERT OR REPLACE INTO draws
+        INSERT OR IGNORE INTO draws
         (period, n1, n2, n3, total, draw_time)
         VALUES (?, ?, ?, ?, ?, ?)
         """, (
-            str(period), n1, n2, n3, total, draw_time
+            str(period),
+            n1,
+            n2,
+            n3,
+            total,
+            draw_time
         ))
 
 
@@ -133,7 +175,7 @@ def get_latest_draw():
     with connect() as conn:
         return conn.execute("""
         SELECT * FROM draws
-        ORDER BY period DESC
+        ORDER BY draw_time DESC, period DESC
         LIMIT 1
         """).fetchone()
 
@@ -143,7 +185,7 @@ def get_draw_history(limit=20):
     with connect() as conn:
         return conn.execute("""
         SELECT * FROM draws
-        ORDER BY period DESC
+        ORDER BY draw_time DESC, period DESC
         LIMIT ?
         """, (limit,)).fetchall()
 
@@ -157,7 +199,11 @@ def create_bet(
     odds
 ):
 
+    if amount <= 0:
+        return False
+
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
 
         user = conn.execute(
             "SELECT points FROM users WHERE user_id=?",
@@ -167,16 +213,33 @@ def create_bet(
         if not user or user["points"] < amount:
             return False
 
-        conn.execute(
-            "UPDATE users SET points=points-? WHERE user_id=?",
-            (amount, user_id)
-        )
+        cursor = conn.execute("""
+        UPDATE users
+        SET points=points-?
+        WHERE user_id=? AND points>=?
+        """, (
+            amount,
+            user_id,
+            amount
+        ))
+
+        if cursor.rowcount != 1:
+            return False
 
         conn.execute("""
         INSERT INTO bets
-        (user_id, period, bet_type, bet_value,
-         amount, odds, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        (
+            user_id,
+            period,
+            bet_type,
+            bet_value,
+            amount,
+            odds,
+            status,
+            payout,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?)
         """, (
             user_id,
             str(period),
@@ -198,4 +261,16 @@ def get_user_bets(user_id, limit=20):
         WHERE user_id=?
         ORDER BY id DESC
         LIMIT ?
-        """, (user_id, limit)).fetchall()
+        """, (
+            user_id,
+            limit
+        )).fetchall()
+
+
+def get_pending_bets(period):
+
+    with connect() as conn:
+        return conn.execute("""
+        SELECT * FROM bets
+        WHERE period=? AND status='pending'
+        """, (str(period),)).fetchall()
