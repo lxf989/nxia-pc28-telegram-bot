@@ -1,7 +1,12 @@
 # admin.py
 
 import os
-from database import change_points, get_user, get_all_users, get_user_count
+from database import (
+    change_points,
+    get_user,
+    get_all_users,
+    get_user_count
+)
 
 ADMIN_IDS = {
     int(x.strip())
@@ -14,37 +19,46 @@ def is_admin(user_id):
     return int(user_id) in ADMIN_IDS
 
 
-def add_points(user_id, amount):
-    if not is_admin(user_id):
+def add_points(admin_id, target_id, amount):
+
+    if not is_admin(admin_id):
         return False, "没有管理员权限。"
 
     if not isinstance(amount, int) or amount <= 0:
         return False, "积分数量必须是正整数。"
 
-    result = change_points(user_id, amount)
+    if not get_user(target_id):
+        return False, "玩家不存在。"
+
+    result = change_points(target_id, amount)
 
     if result is False:
-        return False, "用户不存在。"
+        return False, "增加积分失败。"
 
-    return True, f"操作成功，当前虚拟积分：{result}"
+    return True, f"增加成功，玩家当前虚拟积分：{result}"
 
 
-def remove_points(user_id, amount):
-    if not is_admin(user_id):
+def remove_points(admin_id, target_id, amount):
+
+    if not is_admin(admin_id):
         return False, "没有管理员权限。"
 
     if not isinstance(amount, int) or amount <= 0:
         return False, "积分数量必须是正整数。"
 
-    result = change_points(user_id, -amount)
+    if not get_user(target_id):
+        return False, "玩家不存在。"
+
+    result = change_points(target_id, -amount)
 
     if result is False:
-        return False, "用户不存在或积分不足。"
+        return False, "玩家积分不足或操作失败。"
 
-    return True, f"操作成功，当前虚拟积分：{result}"
+    return True, f"扣除成功，玩家当前虚拟积分：{result}"
 
 
 def user_list():
+
     users = get_all_users()
 
     if not users:
@@ -54,7 +68,7 @@ def user_list():
 
     for user in users[:50]:
         lines.append(
-            f"\nID：{user['user_id']}\n"
+            f"\n用户ID：{user['user_id']}\n"
             f"用户名：@{user['username'] or '未设置'}\n"
             f"虚拟积分：{user['points']}"
         )
@@ -63,4 +77,8 @@ def user_list():
 
 
 def admin_stats():
-    return f"当前注册玩家：{get_user_count()} 人"
+
+    return (
+        f"📊 玩家统计\n\n"
+        f"注册玩家：{get_user_count()} 人"
+    )
