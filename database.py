@@ -1,14 +1,24 @@
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime
 
 DB_NAME = "bot_data.sqlite3"
 
 
+@contextmanager
 def connect():
     conn = sqlite3.connect(DB_NAME, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000")
-    return conn
+
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db():
@@ -62,7 +72,6 @@ def init_db():
 
 
 def register_user(user_id, username, full_name):
-
     with connect() as conn:
         conn.execute("""
         INSERT OR IGNORE INTO users
@@ -87,7 +96,6 @@ def register_user(user_id, username, full_name):
 
 
 def get_user(user_id):
-
     with connect() as conn:
         return conn.execute(
             "SELECT * FROM users WHERE user_id=?",
@@ -96,7 +104,6 @@ def get_user(user_id):
 
 
 def change_points(user_id, amount):
-
     if not isinstance(amount, int) or amount == 0:
         return False
 
@@ -116,10 +123,11 @@ def change_points(user_id, amount):
         if new_points < 0:
             return False
 
-        conn.execute(
-            "UPDATE users SET points=? WHERE user_id=?",
-            (new_points, user_id)
-        )
+        conn.execute("""
+        UPDATE users
+        SET points=?
+        WHERE user_id=?
+        """, (new_points, user_id))
 
         conn.execute("""
         INSERT INTO point_logs
@@ -136,15 +144,14 @@ def change_points(user_id, amount):
 
 
 def get_all_users():
-
     with connect() as conn:
-        return conn.execute(
-            "SELECT * FROM users ORDER BY created_at DESC"
-        ).fetchall()
+        return conn.execute("""
+        SELECT * FROM users
+        ORDER BY created_at DESC
+        """).fetchall()
 
 
 def get_user_count():
-
     with connect() as conn:
         return conn.execute(
             "SELECT COUNT(*) FROM users"
@@ -152,7 +159,6 @@ def get_user_count():
 
 
 def save_draw(period, n1, n2, n3, draw_time=""):
-
     total = n1 + n2 + n3
 
     with connect() as conn:
@@ -171,7 +177,6 @@ def save_draw(period, n1, n2, n3, draw_time=""):
 
 
 def get_latest_draw():
-
     with connect() as conn:
         return conn.execute("""
         SELECT * FROM draws
@@ -181,7 +186,6 @@ def get_latest_draw():
 
 
 def get_draw_history(limit=20):
-
     with connect() as conn:
         return conn.execute("""
         SELECT * FROM draws
@@ -198,7 +202,6 @@ def create_bet(
     amount,
     odds
 ):
-
     if amount <= 0:
         return False
 
@@ -227,8 +230,7 @@ def create_bet(
             return False
 
         conn.execute("""
-        INSERT INTO bets
-        (
+        INSERT INTO bets (
             user_id,
             period,
             bet_type,
@@ -254,7 +256,6 @@ def create_bet(
 
 
 def get_user_bets(user_id, limit=20):
-
     with connect() as conn:
         return conn.execute("""
         SELECT * FROM bets
@@ -268,7 +269,6 @@ def get_user_bets(user_id, limit=20):
 
 
 def get_pending_bets(period):
-
     with connect() as conn:
         return conn.execute("""
         SELECT * FROM bets
