@@ -3,13 +3,11 @@ import requests
 
 API_URL = os.getenv(
     "PC28_API_URL",
-    "https://pc28fa.cc/api/kj.json?nbr=10"
+    "https://pc28fa.cc/api/kj.json"
 )
 
 
 def parse_numbers(value):
-    """只接受真实的三个开奖号码，不猜测号码。"""
-
     if isinstance(value, (list, tuple)):
         try:
             nums = [int(x) for x in value]
@@ -45,9 +43,11 @@ def parse_numbers(value):
 
 def fetch_draws(limit=10):
     try:
+        limit = min(max(int(limit), 1), 100)
+
         response = requests.get(
             API_URL,
-            params={"nbr": min(max(int(limit), 1), 100)},
+            params={"nbr": limit},
             timeout=15,
             headers={"User-Agent": "Mozilla/5.0"}
         )
@@ -65,10 +65,13 @@ def fetch_draws(limit=10):
                 or []
             )
 
-            if isinstance(records, dict):
-                records = [records]
-
         else:
+            return []
+
+        if isinstance(records, dict):
+            records = [records]
+
+        if not isinstance(records, list):
             return []
 
         draws = []
@@ -85,21 +88,16 @@ def fetch_draws(limit=10):
             )
 
             number = (
-                item.get("numbers")
+                item.get("number")
+                or item.get("numbers")
                 or item.get("balls")
                 or item.get("code")
-                or item.get("number")
             )
 
             nums = parse_numbers(number)
 
-            # 只有和值、没有三个开奖号码时，不伪造数据
             if nums is None:
-                print(
-                    "跳过无法识别的开奖记录：",
-                    period,
-                    number
-                )
+                print("跳过无法识别的开奖数据：", item)
                 continue
 
             draw_time = (
@@ -109,8 +107,11 @@ def fetch_draws(limit=10):
                 or ""
             )
 
+            if not period:
+                continue
+
             draws.append({
-                "period": str(period or ""),
+                "period": str(period),
                 "numbers": nums,
                 "total": sum(nums),
                 "time": str(draw_time)
