@@ -1,43 +1,66 @@
-# PC28 Telegram 查询机器人（v2）
+# PC28 Telegram 娱乐模拟机器人
 
-## 已包含
-- `/start` 首页和底部按钮菜单
-- 最新开奖、最近10期开奖历史、指定期号查询、基础开奖统计
-- 个人资料
-- 管理员查看注册用户数量、查询用户、手动同步开奖
-- 人工充值、人工提现、联系管理员按钮：统一跳转到 `https://t.me/kpilx`
+## 功能
 
-## 重要说明
-本项目是开奖信息查询和管理员联系入口，不包含投注、博彩资金余额、真实充值/提现处理或上下分账务功能。
+- 玩家菜单
+- 管理员身份识别
+- 最新开奖查询
+- 开奖历史查询
+- 期号查询
+- 开奖大小单双统计
+- 玩法赔率展示
+- 娱乐虚拟积分
+- 模拟下注
+- 开奖自动结算
+- 下注记录查询
+- 管理员增加或扣除虚拟积分
+- 玩家列表及统计
+- 联系管理员
+
+## 管理员
+
+默认管理员 ID：
+
+8957110767
+
+管理员用户名：
+
+@kpilx
+
+## 机器人命令
+
+/start - 启动机器人
+
+/period 期号 - 查询指定期号
+
+/bet 期号 玩法 内容 积分 - 模拟下注
+
+/addpoints 玩家ID 数量 - 增加虚拟积分
+
+/delpoints 玩家ID 数量 - 扣除虚拟积分
 
 ## FadeHost 配置
-Repository URL:
-`https://github.com/lxf989/nxia-pc28-telegram-bot.git`
-
-Branch:
-`main`
 
 Build Command:
-`pip install -r requirements.txt`
+
+pip install -r requirements.txt
 
 Start Command:
-`python bot.py`
 
-环境变量：
-- `TELEGRAM_BOT_TOKEN`：BotFather 提供的机器人 Token
-- `ADMIN_IDS`：管理员的 Telegram 数字 ID，可填多个并用英文逗号分隔
-- `ADMIN_CONTACT`：默认 `https://t.me/kpilx`
-- `PC28_API_URL`：你有权使用的开奖 JSON API 地址；暂时没有可留空，但开奖查询不会有数据
+python bot.py
 
-## API 数据格式
-默认适配以下 JSON：
-`{"period":"123456","numbers":[3,5,8],"time":"2026-12-21 12:00:00"}`
+## 环境变量
 
-也支持外层包一层 `data` 对象。其他 API 格式需要按实际返回字段调整 `draw_source.py`。
+TELEGRAM_BOT_TOKEN=机器人Token
 
-## 管理员命令
-- `/users`
-- `/user 用户ID`
-- `/sync`
+ADMIN_IDS=8957110767
 
-请勿把 Bot Token 发给他人或贴到公开仓库。
+PC28_API_URL=https://pc28fa.cc/api/kj.json?nbr=10
+
+## 注意
+
+本项目仅用于娱乐模拟。
+
+积分没有现金价值，不可兑换现金、转让或提现。
+
+人工充值及提现按钮仅用于联系管理员，不处理资金交易。
