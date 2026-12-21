@@ -1,240 +1,525 @@
+# bot.py
+
 import os
+import asyncio
 import logging
+
 from telegram import (
-    Update, ReplyKeyboardMarkup, KeyboardButton,
-    InlineKeyboardMarkup, InlineKeyboardButton
+    Update,
+    ReplyKeyboardMarkup,
+    KeyboardButton,
 )
 from telegram.ext import (
-    Application, CommandHandler, MessageHandler, ContextTypes, filters
+    Application,
+    CommandHandler,
+    MessageHandler,
+    ContextTypes,
+    filters,
 )
+
 from database import (
-    init_db, register_user, get_user, save_draw, get_latest_draw,
-    get_draws, get_draw_by_period, get_user_count
+    init_db,
+    register_user,
+    get_user,
+    get_latest_draw,
+    get_draw_history,
+    save_draw,
+    change_points,
 )
-from draw_source import fetch_latest_draw
+
+from draw_source import fetch_draws
+from betting import place_bet, get_bet_history
+from settlement import settle_period
+from admin import is_admin, user_list, admin_stats
 
 logging.basicConfig(
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    level=logging.INFO
-)
-log = logging.getLogger(__name__)
-
-TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-ADMIN_IDS = {
-    int(value.strip())
-    for value in os.getenv("ADMIN_IDS", "").split(",")
-    if value.strip().isdigit()
-}
-ADMIN_CONTACT = os.getenv("ADMIN_CONTACT", "https://t.me/kpilx").strip()
-if ADMIN_CONTACT and not ADMIN_CONTACT.startswith(("https://t.me/", "http://", "https://")):
-    ADMIN_CONTACT = "https://t.me/" + ADMIN_CONTACT.lstrip("@")
-
-MENU = ReplyKeyboardMarkup(
-    [
-        [KeyboardButton("🏠 首页"), KeyboardButton("🎯 最新开奖")],
-        [KeyboardButton("📊 开奖历史"), KeyboardButton("🔎 期号查询")],
-        [KeyboardButton("📈 开奖统计"), KeyboardButton("👤 个人资料")],
-        [KeyboardButton("💳 人工充值"), KeyboardButton("💸 人工提现")],
-        [KeyboardButton("👨‍💻 联系管理员")],
-    ],
-    resize_keyboard=True,
-    is_persistent=True
+    format="%(asctime)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
 )
 
-def admin_link_keyboard():
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton("联系管理员 @kpilx", url=ADMIN_CONTACT)
-    ]])
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 
-def format_draw(row):
-    if not row:
-        return "暂时没有开奖数据。请稍后再试，或联系管理员检查开奖数据接口。"
-    period, numbers, total, draw_time = row
-    nums = " + ".join(numbers.split(","))
-    return (
-        f"🎯 第 {period} 期\n"
-        f"开奖结果：{nums}\n"
-        f"和值：{total}\n"
-        f"开奖时间：{draw_time or '未提供'}"
+CONTACT = "https://t.me/kpilx"
+
+
+PLAYER_KEYBOARD = [
+    ["🎲 最新开奖", "📊 开奖历史"],
+    ["🔎 期号查询", "📈 开奖统计"],
+    ["💰 我的积分", "🎯 模拟下注"],
+    ["📋 我的记录", "📖 玩法赔率"],
+    ["💳 人工充值", "💸 人工提现"],
+    ["👨‍💻 联系管理员"],
+]
+
+ADMIN_KEYBOARD = PLAYER_KEYBOARD + [
+    ["🛠 管理员中心"],
+    ["👥 玩家列表", "📊 玩家统计"],
+]
+
+
+def get_keyboard(user_id):
+    if is_admin(user_id):
+        return ReplyKeyboardMarkup(
+            ADMIN_KEYBOARD,
+            resize_keyboard=True
+        )
+
+    return ReplyKeyboardMarkup(
+        PLAYER_KEYBOARD,
+        resize_keyboard=True
     )
+
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    register_user(user.id, user.username or "", user.full_name or "")
-    text = (
-        f"你好，{user.first_name or '朋友'}！欢迎使用 PC28 开奖查询机器人。\n\n"
-        "请选择下方菜单：\n"
-        "🎯 最新开奖｜📊 开奖历史｜🔎 期号查询\n"
-        "📈 开奖统计｜👤 个人资料\n"
-        "💳 人工充值、💸 人工提现及其他问题请直接联系管理员。\n\n"
-        "提示：本机器人提供开奖信息查询，不处理资金或投注。"
+
+    register_user(
+        user.id,
+        user.username,
+        user.full_name
     )
-    await update.message.reply_text(text, reply_markup=MENU)
 
-async def home(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await start(update, context)
-
-async def latest(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(format_draw(get_latest_draw()), reply_markup=MENU)
-
-async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    rows = get_draws(10)
-    if not rows:
-        text = "目前还没有历史开奖数据。"
+    if is_admin(user.id):
+        message = (
+            "👑 管理员中心\n\n"
+            "欢迎回来，管理员！\n"
+            "你可以管理玩家的娱乐虚拟积分。"
+        )
     else:
-        text = "📊 最近开奖历史\n\n" + "\n\n".join(format_draw(row) for row in rows)
-    await update.message.reply_text(text, reply_markup=MENU)
+        message = (
+            "🎮 PC28 娱乐模拟机器人\n\n"
+            "欢迎使用！\n"
+            "这里使用不可兑换现金的娱乐虚拟积分。\n\n"
+            "请选择下面的功能。"
+        )
 
-async def period_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        message,
+        reply_markup=get_keyboard(user.id)
+    )
+
+
+async def latest_draw(update, context):
+    draw = get_latest_draw()
+
+    if not draw:
+        await update.message.reply_text(
+            "暂时没有开奖数据，请稍后再试。"
+        )
+        return
+
+    await update.message.reply_text(
+        f"🎲 最新开奖\n\n"
+        f"{draw['n1']}+{draw['n2']}+{draw['n3']}={draw['total']}"
+    )
+
+
+async def history(update, context):
+    records = get_draw_history(20)
+
+    if not records:
+        await update.message.reply_text("暂无开奖历史。")
+        return
+
+    lines = ["📊 开奖历史\n"]
+
+    for item in records:
+        lines.append(
+            f"{item['n1']}+{item['n2']}+{item['n3']}={item['total']}"
+        )
+
+    await update.message.reply_text("\n".join(lines))
+
+
+async def query_period(update, context):
     if not context.args:
-        await update.message.reply_text("用法：/period 期号\n例如：/period 123456")
+        await update.message.reply_text(
+            "使用方法：/period 期号"
+        )
         return
-    row = get_draw_by_period(context.args[0])
-    await update.message.reply_text(format_draw(row), reply_markup=MENU)
 
-async def period_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data["awaiting_period"] = True
-    await update.message.reply_text("请输入要查询的期号：", reply_markup=MENU)
+    period = context.args[0]
 
-async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    rows = get_draws(100)
-    if not rows:
-        await update.message.reply_text("暂无开奖数据，暂时无法统计。", reply_markup=MENU)
-        return
-    totals = [row[2] for row in rows]
-    big = sum(1 for n in totals if n >= 14)
-    small = sum(1 for n in totals if n <= 13)
-    odd = sum(1 for n in totals if n % 2 == 1)
-    even = len(totals) - odd
-    text = (
-        f"📈 最近 {len(totals)} 期开奖统计\n\n"
-        f"大（和值≥14）：{big} 次\n"
-        f"小（和值≤13）：{small} 次\n"
-        f"单：{odd} 次\n"
-        f"双：{even} 次\n\n"
-        "统计仅根据机器人已保存的开奖数据计算。"
-    )
-    await update.message.reply_text(text, reply_markup=MENU)
+    records = get_draw_history(100)
 
-async def profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    row = get_user(user.id)
-    joined = row[3] if row else "未知"
-    text = (
-        "👤 个人资料\n\n"
-        f"姓名：{user.full_name or '未设置'}\n"
-        f"用户名：@{user.username}" if user.username else
-        f"姓名：{user.full_name or '未设置'}\n用户名：未设置"
-    )
-    text += f"\n用户ID：{user.id}\n注册时间：{joined}"
-    await update.message.reply_text(text, reply_markup=MENU)
-
-async def contact_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "请点击下方按钮，直接联系管理员 @kpilx。",
-        reply_markup=admin_link_keyboard()
-    )
-
-async def admin_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id not in ADMIN_IDS:
-        await update.message.reply_text("此命令仅管理员可用。")
-        return
-    await update.message.reply_text(f"当前注册用户数：{get_user_count()}")
-
-async def admin_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id not in ADMIN_IDS:
-        await update.message.reply_text("此命令仅管理员可用。")
-        return
-    if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text("用法：/user 用户ID")
-        return
-    row = get_user(int(context.args[0]))
-    if not row:
-        await update.message.reply_text("没有找到该用户。")
-        return
-    uid, username, full_name, joined = row
-    await update.message.reply_text(
-        f"用户ID：{uid}\n用户名：@{username or '未设置'}\n"
-        f"姓名：{full_name or '未设置'}\n注册时间：{joined}"
-    )
-
-async def sync_draw(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id not in ADMIN_IDS:
-        await update.message.reply_text("此命令仅管理员可用。")
-        return
-    try:
-        draw = await fetch_latest_draw()
-        if not draw:
-            await update.message.reply_text("接口没有返回可识别的开奖数据，请检查 PC28_API_URL。")
+    for item in records:
+        if str(item["period"]) == period:
+            await update.message.reply_text(
+                f"期号：{period}\n"
+                f"{item['n1']}+{item['n2']}+{item['n3']}={item['total']}"
+            )
             return
-        save_draw(*draw)
-        await update.message.reply_text("✅ 开奖数据同步成功：\n\n" + format_draw(get_latest_draw()))
-    except Exception as exc:
-        log.exception("开奖同步失败")
-        await update.message.reply_text(f"同步失败：{type(exc).__name__}: {exc}")
 
-async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    message = update.message
-    text = (message.text or "").strip()
+    await update.message.reply_text("没有找到这个期号。")
 
-    if context.user_data.get("awaiting_period"):
-        context.user_data["awaiting_period"] = False
-        row = get_draw_by_period(text)
-        await message.reply_text(format_draw(row), reply_markup=MENU)
+
+async def my_points(update, context):
+    user = get_user(update.effective_user.id)
+
+    if not user:
+        await update.message.reply_text("请先发送 /start。")
         return
 
-    actions = {
-        "🏠 首页": home,
-        "🎯 最新开奖": latest,
-        "📊 开奖历史": history,
-        "🔎 期号查询": period_button,
-        "📈 开奖统计": stats,
-        "👤 个人资料": profile,
-        "💳 人工充值": contact_admin,
-        "💸 人工提现": contact_admin,
-        "👨‍💻 联系管理员": contact_admin,
-    }
-    handler = actions.get(text)
-    if handler:
-        await handler(update, context)
-    else:
-        await message.reply_text("请使用下方菜单，或发送 /help 查看命令。", reply_markup=MENU)
-
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "可用命令：\n"
-        "/start - 打开首页\n"
-        "/latest - 最新开奖\n"
-        "/history - 最近开奖历史\n"
-        "/period 期号 - 查询指定期号\n"
-        "/stats - 开奖统计\n"
-        "/me - 个人资料\n\n"
-        "管理员命令：\n"
-        "/users - 注册用户数量\n"
-        "/user 用户ID - 查询用户\n"
-        "/sync - 手动同步开奖\n\n"
-        "人工充值、人工提现均为联系管理员入口；机器人不接收或处理资金、投注。",
-        reply_markup=MENU
+        f"💰 我的娱乐虚拟积分\n\n"
+        f"当前积分：{user['points']}"
     )
+
+
+async def bet_command(update, context):
+    if len(context.args) < 4:
+        await update.message.reply_text(
+            "模拟下注格式：\n"
+            "/bet 期号 玩法 内容 积分\n\n"
+            "例如：\n"
+            "/bet 20261221001 大 大 100"
+        )
+        return
+
+    period = context.args[0]
+    bet_type = context.args[1]
+    bet_value = context.args[2]
+
+    try:
+        amount = int(context.args[3])
+    except ValueError:
+        await update.message.reply_text("积分必须是整数。")
+        return
+
+    success, message = place_bet(
+        update.effective_user.id,
+        period,
+        bet_type,
+        bet_value,
+        amount
+    )
+
+    await update.message.reply_text(message)
+
+
+async def bet_history(update, context):
+    message = get_bet_history(update.effective_user.id)
+    await update.message.reply_text(message)
+
+
+async def show_odds(update, context):
+    from odds import get_all_odds
+
+    lines = ["📖 娱乐模拟赔率\n"]
+
+    for name, odds in get_all_odds().items():
+        lines.append(f"{name}：{odds}")
+
+    lines.append("\n仅供娱乐模拟，不涉及现金。")
+
+    await update.message.reply_text("\n".join(lines))
+
+
+async def statistics(update, context):
+    records = get_draw_history(100)
+
+    if not records:
+        await update.message.reply_text("暂无统计数据。")
+        return
+
+    big = sum(1 for x in records if x["total"] >= 14)
+    small = len(records) - big
+    odd = sum(1 for x in records if x["total"] % 2 == 1)
+    even = len(records) - odd
+
+    await update.message.reply_text(
+        f"📈 开奖统计（最近 {len(records)} 期）\n\n"
+        f"大：{big}\n"
+        f"小：{small}\n"
+        f"单：{odd}\n"
+        f"双：{even}"
+    )
+
+
+async def admin_center(update, context):
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("没有管理员权限。")
+        return
+
+    await update.message.reply_text(
+        "🛠 管理员中心\n\n"
+        "增加虚拟积分：\n"
+        "/addpoints 玩家ID 数量\n\n"
+        "扣除虚拟积分：\n"
+        "/delpoints 玩家ID 数量\n\n"
+        "查看玩家：\n"
+        "点击「玩家列表」\n\n"
+        "查看统计：\n"
+        "点击「玩家统计」"
+    )
+
+
+async def add_points_command(update, context):
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("没有管理员权限。")
+        return
+
+    if len(context.args) != 2:
+        await update.message.reply_text(
+            "格式：/addpoints 玩家ID 数量"
+        )
+        return
+
+    try:
+        target_id = int(context.args[0])
+        amount = int(context.args[1])
+    except ValueError:
+        await update.message.reply_text("ID 和积分必须是数字。")
+        return
+
+    if amount <= 0:
+        await update.message.reply_text("积分数量必须大于零。")
+        return
+
+    result = change_points(target_id, amount)
+
+    if result is False:
+        await update.message.reply_text("玩家不存在。")
+        return
+
+    await update.message.reply_text(
+        f"✅ 已增加 {amount} 娱乐虚拟积分。\n"
+        f"玩家ID：{target_id}\n"
+        f"当前积分：{result}"
+    )
+
+    try:
+        await context.bot.send_message(
+            chat_id=target_id,
+            text=f"🎁 管理员为你增加了 {amount} 娱乐虚拟积分。"
+        )
+    except Exception:
+        pass
+
+
+async def del_points_command(update, context):
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("没有管理员权限。")
+        return
+
+    if len(context.args) != 2:
+        await update.message.reply_text(
+            "格式：/delpoints 玩家ID 数量"
+        )
+        return
+
+    try:
+        target_id = int(context.args[0])
+        amount = int(context.args[1])
+    except ValueError:
+        await update.message.reply_text("ID 和积分必须是数字。")
+        return
+
+    if amount <= 0:
+        await update.message.reply_text("积分数量必须大于零。")
+        return
+
+    result = change_points(target_id, -amount)
+
+    if result is False:
+        await update.message.reply_text(
+            "玩家不存在或虚拟积分不足。"
+        )
+        return
+
+    await update.message.reply_text(
+        f"✅ 已扣除 {amount} 娱乐虚拟积分。\n"
+        f"玩家ID：{target_id}\n"
+        f"当前积分：{result}"
+    )
+
+    try:
+        await context.bot.send_message(
+            chat_id=target_id,
+            text=f"管理员扣除了你的 {amount} 娱乐虚拟积分。"
+        )
+    except Exception:
+        pass
+
+
+async def player_list_command(update, context):
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("没有管理员权限。")
+        return
+
+    await update.message.reply_text(user_list())
+
+
+async def admin_stats_command(update, context):
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("没有管理员权限。")
+        return
+
+    await update.message.reply_text(admin_stats())
+
+
+async def sync_draws(context):
+    draws = await asyncio.to_thread(fetch_draws, 10)
+
+    for draw in reversed(draws):
+        if not draw["period"]:
+            continue
+
+        old = get_draw_history(100)
+
+        if any(str(x["period"]) == draw["period"] for x in old):
+            continue
+
+        nums = draw["numbers"]
+
+        save_draw(
+            draw["period"],
+            nums[0],
+            nums[1],
+            nums[2],
+            draw["time"]
+        )
+
+        results = settle_period(draw["period"], nums)
+
+        for result in results:
+            if result["won"]:
+                message = (
+                    f"🎉 本期模拟结算完成！\n"
+                    f"期号：{draw['period']}\n"
+                    f"中奖返还：{result['payout']} 虚拟积分"
+                )
+            else:
+                message = (
+                    f"本期模拟结算完成。\n"
+                    f"期号：{draw['period']}\n"
+                    f"本次未中奖。"
+                )
+
+            try:
+                await context.bot.send_message(
+                    chat_id=result["user_id"],
+                    text=message
+                )
+            except Exception:
+                pass
+
+
+async def background_sync(app):
+    while True:
+        try:
+            class JobContext:
+                bot = app.bot
+
+            await sync_draws(JobContext())
+        except Exception:
+            logging.exception("自动同步开奖失败")
+
+        await asyncio.sleep(30)
+
+
+async def post_init(app):
+    init_db()
+    app.create_task(background_sync(app))
+
+
+async def handle_text(update, context):
+    user_id = update.effective_user.id
+    text = update.message.text
+
+    register_user(
+        user_id,
+        update.effective_user.username,
+        update.effective_user.full_name
+    )
+
+    if text == "🎲 最新开奖":
+        await latest_draw(update, context)
+
+    elif text == "📊 开奖历史":
+        await history(update, context)
+
+    elif text == "🔎 期号查询":
+        await update.message.reply_text(
+            "请输入：/period 期号"
+        )
+
+    elif text == "📈 开奖统计":
+        await statistics(update, context)
+
+    elif text == "💰 我的积分":
+        await my_points(update, context)
+
+    elif text == "🎯 模拟下注":
+        await update.message.reply_text(
+            "请输入模拟下注命令：\n"
+            "/bet 期号 玩法 内容 积分\n\n"
+            "例如：/bet 20261221001 大 大 100"
+        )
+
+    elif text == "📋 我的记录":
+        await bet_history(update, context)
+
+    elif text == "📖 玩法赔率":
+        await show_odds(update, context)
+
+    elif text in ("💳 人工充值", "💸 人工提现"):
+        await update.message.reply_text(
+            "如需咨询，请联系管理员：\n"
+            f"{CONTACT}\n\n"
+            "本机器人仅提供不可兑换现金的娱乐虚拟积分。"
+        )
+
+    elif text == "👨‍💻 联系管理员":
+        await update.message.reply_text(
+            f"管理员联系方式：\n{CONTACT}"
+        )
+
+    elif text == "🛠 管理员中心":
+        await admin_center(update, context)
+
+    elif text == "👥 玩家列表":
+        await player_list_command(update, context)
+
+    elif text == "📊 玩家统计":
+        await admin_stats_command(update, context)
+
+    else:
+        await update.message.reply_text(
+            "请选择菜单功能，或发送 /start。"
+        )
+
 
 def main():
     if not TOKEN:
-        raise RuntimeError("环境变量 TELEGRAM_BOT_TOKEN 未设置")
-    init_db()
-    app = Application.builder().token(TOKEN).build()
+        raise RuntimeError(
+            "缺少 TELEGRAM_BOT_TOKEN 环境变量。"
+        )
+
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .post_init(post_init)
+        .build()
+    )
+
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(CommandHandler("latest", latest))
-    app.add_handler(CommandHandler("history", history))
-    app.add_handler(CommandHandler("period", period_command))
-    app.add_handler(CommandHandler("stats", stats))
-    app.add_handler(CommandHandler("me", profile))
-    app.add_handler(CommandHandler("users", admin_users))
-    app.add_handler(CommandHandler("user", admin_user))
-    app.add_handler(CommandHandler("sync", sync_draw))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_router))
-    log.info("PC28 查询机器人启动成功")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    app.add_handler(CommandHandler("period", query_period))
+    app.add_handler(CommandHandler("bet", bet_command))
+    app.add_handler(CommandHandler("addpoints", add_points_command))
+    app.add_handler(CommandHandler("delpoints", del_points_command))
+
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            handle_text
+        )
+    )
+
+    print("机器人启动成功！")
+
+    app.run_polling()
+
 
 if __name__ == "__main__":
     main()
