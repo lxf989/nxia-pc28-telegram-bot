@@ -1,40 +1,91 @@
-import os
-import aiohttp
+# draw_source.py
 
-API_URL = os.getenv("PC28_API_URL", "").strip()
+import requests
 
-async def fetch_latest_draw():
-    """
-    Generic JSON adapter. Configure PC28_API_URL to an API you are authorized to use.
-    Expected JSON examples:
-      {"period":"123456","numbers":[3,5,8],"time":"2026-12-21 12:00:00"}
-    or {"data":{"period":"123456","numbers":[3,5,8],"time":"..."}}
-    The exact mapping may need adjustment to match your provider's API response.
-    """
-    if not API_URL:
-        raise RuntimeError("尚未设置 PC28_API_URL")
-    timeout = aiohttp.ClientTimeout(total=15)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(API_URL) as response:
-            response.raise_for_status()
-            payload = await response.json(content_type=None)
+API_URL = "https://pc28fa.cc/api/kj.json?nbr=10"
 
-    if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
-        payload = payload["data"]
-    if not isinstance(payload, dict):
-        raise ValueError("API 返回格式不是 JSON 对象")
 
-    period = payload.get("period") or payload.get("issue") or payload.get("期号")
-    numbers = payload.get("numbers") or payload.get("result") or payload.get("开奖结果")
-    draw_time = payload.get("time") or payload.get("draw_time") or payload.get("开奖时间") or ""
+def fetch_draws(limit=10):
+    try:
+        response = requests.get(
+            API_URL,
+            timeout=15,
+            headers={"User-Agent": "Mozilla/5.0"}
+        )
+        response.raise_for_status()
 
-    if isinstance(numbers, str):
-        cleaned = numbers.replace("+", ",").replace(" ", ",")
-        numbers = [part for part in cleaned.split(",") if part]
-    if not period or not isinstance(numbers, (list, tuple)) or len(numbers) != 3:
-        raise ValueError("无法识别 API 字段；需要期号和三个开奖号码")
-    numbers = [int(n) for n in numbers]
-    if any(n < 0 or n > 9 for n in numbers):
-        raise ValueError("开奖号码必须是 0 至 9 的数字")
-    total = sum(numbers)
-    return str(period), numbers, total, str(draw_time)
+        result = response.json()
+
+        if isinstance(result, list):
+            records = result
+        elif isinstance(result, dict):
+            records = result.get("data", [])
+
+            if isinstance(records, dict):
+                records = [records]
+        else:
+            return []
+
+        draws = []
+
+        for item in records[:limit]:
+            if not isinstance(item, dict):
+                continue
+
+            period = (
+                item.get("issue")
+                or item.get("period")
+                or item.get("expect")
+            )
+
+            number = (
+                item.get("number")
+                or item.get("numbers")
+                or item.get("code")
+            )
+
+            draw_time = (
+                item.get("time")
+                or item.get("draw_time")
+                or ""
+            )
+
+            if isinstance(number, str):
+                number = number.replace("+", ",")
+                number = number.split(",")
+
+            if not isinstance(number, (list, tuple)):
+                continue
+
+            try:
+                nums = [int(x) for x in number]
+            except (ValueError, TypeError):
+                continue
+
+            if len(nums) != 3:
+                continue
+
+            if any(x < 0 or x > 9 for x in nums):
+                continue
+
+            draws.append({
+                "period": str(period or ""),
+                "numbers": nums,
+                "total": sum(nums),
+                "time": str(draw_time)
+            })
+
+        return draws
+
+    except Exception as e:
+        print("开奖接口获取失败：", e)
+        return []
+
+
+def get_latest_draw():
+    draws = fetch_draws(1)
+    return draws[0] if draws else None
+
+
+def get_draw_history(limit=10):
+    return fetch_draws(limit)
